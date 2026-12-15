@@ -938,6 +938,12 @@ void CNSSolver::SetTau_Wall_WF(CGeometry *geometry, CSolver **solver_container, 
 
       const su2double Y_Plus_Start = Density_Wall * U_Tau * WallDistMod / Lam_Visc_Wall;
 
+      /*--- Starting state (from the resolved wall shear stress), kept as the fallback
+       *    if the Newton iteration below does not converge. ---*/
+      const su2double U_Tau_Start = U_Tau;
+      const su2double T_Wall_Start = T_Wall;
+      const su2double Density_Wall_Start = Density_Wall;
+
       /*--- Automatic switch off when y+ < "limit" according to Nichols & Nelson (2004) ---*/
 
       if (Y_Plus_Start < config->GetwallModel_MinYPlus()) {
@@ -948,6 +954,7 @@ void CNSSolver::SetTau_Wall_WF(CGeometry *geometry, CSolver **solver_container, 
       /*--- Convergence criterion for the Newton solver, relative to y+: an absolute 1e-12
        *    is close to double-precision round-off for y+ of O(10..1000). ---*/
       const su2double tol = 1e-10;
+      bool failed = false;  /*--- Newton iterate left the physical range or did not converge ---*/
       while (fabs(diff) > tol * max(su2double(1.0), fabs(Y_Plus))) {
 
         /*--- Friction velocity and u+ ---*/
@@ -971,11 +978,10 @@ void CNSSolver::SetTau_Wall_WF(CGeometry *geometry, CSolver **solver_container, 
             nodes->SetTemperature(iPoint,T_Wall);
           }
           else {
-            SU2_OMP_CRITICAL
-            {
-              cout << "Warning: T_Wall < 0 " << endl;
-            }
-            END_SU2_OMP_CRITICAL
+            /*--- Crocco-Busemann gives T_Wall <= 0: u_tau iterate too small (Gam*U+^2 > 1 would
+             *    also make the asin below NaN, which the loop test would take as converged). ---*/
+            failed = true;
+            break;
           }
         }
 
@@ -1014,14 +1020,26 @@ void CNSSolver::SetTau_Wall_WF(CGeometry *geometry, CSolver **solver_container, 
         U_Tau = U_Tau - relax*(diff / grad_diff);
 
         counter++;
-        if (counter > max_iter) {
-          notConvergedCounter++;
-          // use some safe values for convergence
-          Y_Plus = 30.0;
-          Eddy_Visc_Wall = 1.0;
-          U_Tau = 1.0;
+        if (!std::isfinite(SU2_TYPE::GetValue(U_Tau)) || !std::isfinite(SU2_TYPE::GetValue(Y_Plus)) ||
+            U_Tau <= 0.0 || counter > max_iter) {
+          failed = true;
           break;
         }
+      }
+
+      if (failed) {
+        notConvergedCounter++;
+        /*--- Fall back to a physical state instead of fixed numbers (Eddy_Visc_Wall = 1.0 and
+         *    U_Tau = 1.0 are huge in dimensional units): keep the friction velocity of the
+         *    resolved wall shear stress and the log-law eddy viscosity at that y+,
+         *    mu_t / mu = kappa * y+, with y+ limited to the log layer. ---*/
+        U_Tau = U_Tau_Start;
+        T_Wall = T_Wall_Start;
+        Density_Wall = Density_Wall_Start;
+        if (config->GetMarker_All_KindBC(iMarker) != ISOTHERMAL)
+          nodes->SetTemperature(iPoint, T_Wall);
+        Y_Plus = min(max(Y_Plus_Start, su2double(config->GetwallModel_MinYPlus())), su2double(300.0));
+        Eddy_Visc_Wall = Lam_Visc_Wall * kappa * Y_Plus;
       }
 
       /*--- Calculate an updated value for the wall shear stress
