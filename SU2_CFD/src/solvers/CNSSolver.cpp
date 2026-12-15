@@ -26,6 +26,7 @@
  */
 
 #include "../../include/solvers/CNSSolver.hpp"
+#include <sstream>
 #include "../../include/variables/CNSVariable.hpp"
 #include "../../../Common/include/toolboxes/printing_toolbox.hpp"
 #include "../../../Common/include/toolboxes/geometry_toolbox.hpp"
@@ -803,6 +804,10 @@ void CNSSolver::SetTau_Wall_WF(CGeometry *geometry, CSolver **solver_container, 
    ---*/
 
   unsigned long notConvergedCounter = 0;  /*--- counts the number of wall cells that are not converged ---*/
+
+  /*--- Diagnostic: on volume-output iterations print every wall point that falls back. ---*/
+  const bool wf_diag_iter = (MGLevel == MESH_0) &&
+                            (config->GetInnerIter() % config->GetVolumeOutputFrequency(0) == 0);
   unsigned long smallYPlusCounter = 0;    /*--- counts the number of wall cells where y+ < 5 ---*/
 
   const su2double Gas_Constant = config->GetGas_ConstantND();
@@ -955,6 +960,7 @@ void CNSSolver::SetTau_Wall_WF(CGeometry *geometry, CSolver **solver_container, 
        *    is close to double-precision round-off for y+ of O(10..1000). ---*/
       const su2double tol = 1e-10;
       bool failed = false;  /*--- Newton iterate left the physical range or did not converge ---*/
+      int fail_reason = 0;  /*--- 1: T_Wall <= 0, 2: non-finite, 3: u_tau <= 0, 4: max iterations ---*/
       while (fabs(diff) > tol * max(su2double(1.0), fabs(Y_Plus))) {
 
         /*--- Friction velocity and u+ ---*/
@@ -981,6 +987,7 @@ void CNSSolver::SetTau_Wall_WF(CGeometry *geometry, CSolver **solver_container, 
             /*--- Crocco-Busemann gives T_Wall <= 0: u_tau iterate too small (Gam*U+^2 > 1 would
              *    also make the asin below NaN, which the loop test would take as converged). ---*/
             failed = true;
+            fail_reason = 1;
             break;
           }
         }
@@ -1023,12 +1030,21 @@ void CNSSolver::SetTau_Wall_WF(CGeometry *geometry, CSolver **solver_container, 
         if (!std::isfinite(SU2_TYPE::GetValue(U_Tau)) || !std::isfinite(SU2_TYPE::GetValue(Y_Plus)) ||
             U_Tau <= 0.0 || counter > max_iter) {
           failed = true;
+          fail_reason = (!std::isfinite(SU2_TYPE::GetValue(U_Tau)) || !std::isfinite(SU2_TYPE::GetValue(Y_Plus))) ? 2
+                        : (U_Tau <= 0.0 ? 3 : 4);
           break;
         }
       }
 
       if (failed) {
         notConvergedCounter++;
+        if (wf_diag_iter && geometry->nodes->GetDomain(iPoint)) {
+          std::ostringstream diag;
+          diag << "WFDIAG " << Marker_Tag << " " << Coord[0] << " " << Coord[1] << " " << Coord[2]
+               << " yplus_start " << Y_Plus_Start << " reason " << fail_reason << " iters " << counter
+               << " Ut " << VelTangMod << " dist " << WallDistMod << "\n";
+          cout << diag.str();
+        }
         /*--- Fall back to a physical state instead of fixed numbers (Eddy_Visc_Wall = 1.0 and
          *    U_Tau = 1.0 are huge in dimensional units): keep the friction velocity of the
          *    resolved wall shear stress and the log-law eddy viscosity at that y+,
