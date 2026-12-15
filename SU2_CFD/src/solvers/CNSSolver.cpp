@@ -866,6 +866,16 @@ void CNSSolver::SetTau_Wall_WF(CGeometry *geometry, CSolver **solver_container, 
       for (auto iDim = 0u; iDim < nDim; iDim++)
         Vel[iDim] = nodes->GetVelocity(Point_Normal,iDim);
 
+      /*--- The log law applies to the velocity relative to the wall. With a dynamic grid
+       *    (e.g. rotating frame) the solver velocity is absolute while the wall moves with
+       *    the grid velocity of the wall node (zero on MARKER_SHROUD walls), so subtract it. ---*/
+
+      if (config->GetDynamic_Grid()) {
+        const auto WallVel = geometry->nodes->GetGridVel(iPoint);
+        for (auto iDim = 0u; iDim < nDim; iDim++)
+          Vel[iDim] -= WallVel[iDim];
+      }
+
       /*--- Compute the wall-parallel velocity at first point off the wall ---*/
 
       const su2double VelNormal = GeometryToolbox::DotProduct(int(MAXNDIM), Vel, UnitNormal);
@@ -935,9 +945,10 @@ void CNSSolver::SetTau_Wall_WF(CGeometry *geometry, CSolver **solver_container, 
         continue;
       }
 
-      /*--- Convergence criterium for the Newton solver, note that 1e-10 is too large ---*/
-      const su2double tol = 1e-12;
-      while (fabs(diff) > tol) {
+      /*--- Convergence criterion for the Newton solver, relative to y+: an absolute 1e-12
+       *    is close to double-precision round-off for y+ of O(10..1000). ---*/
+      const su2double tol = 1e-10;
+      while (fabs(diff) > tol * max(su2double(1.0), fabs(Y_Plus))) {
 
         /*--- Friction velocity and u+ ---*/
 
