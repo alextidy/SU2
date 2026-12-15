@@ -938,8 +938,8 @@ void CTurbSASolver::SetTurbVars_WF(CGeometry *geometry, CSolver **solver_contain
   /*--- We use a very high max nr of iterations, but we only need this the first couple of iterations ---*/
   const unsigned short max_iter = config->GetwallModel_MaxIter();
 
-  /* --- tolerance has LARGE impact on convergence, do not increase this value! --- */
-  const su2double tol = 1e-12;
+  /* --- relative tolerance on nu_tilde for the Newton solve below --- */
+  const su2double tol = 1e-10;
 
 
   /*--- Typical constants from boundary layer theory ---*/
@@ -971,23 +971,32 @@ void CTurbSASolver::SetTurbVars_WF(CGeometry *geometry, CSolver **solver_contain
 
       su2double Eddy_Visc = solver_container[FLOW_SOL]->GetEddyViscWall(val_marker, iVertex);
 
-      /*--- Solve for the new value of nu_tilde given the eddy viscosity and using a Newton method.
-       * f(nu_til) = nu_til^4 - nu_t*(nu_til^3 + cv1^3*nu^3) has a single positive root, which is larger than nu_t,
-       * and f is increasing and convex for nu_til > nu_t, so the iteration converges from any start >= nu_t.
-       * Start from the value imposed at the previous iteration, not from the wall node: with wall functions the
-       * wall value is free and tends to zero (f' = 0) or below, e.g. after a restart without wall functions. ---*/
+      /*--- Without a usable wall-model eddy viscosity leave this point to the transport equation. ---*/
 
-      const su2double nu_til_start = max(nodes->GetSolution(iPoint_Neighbor,0), Eddy_Visc/Density_Normal);
-      su2double nu_til = 0.0;
+      const su2double Kin_Eddy_Visc = Eddy_Visc/Density_Normal;
+      if (!std::isfinite(SU2_TYPE::GetValue(Kin_Eddy_Visc)) || Kin_Eddy_Visc <= 0.0) continue;
+
+      /*--- Solve f(nu_til) = nu_til^4 - nu_t*(nu_til^3 + cv1^3*nu^3) = 0 (nu_t = nu_til*fv1) for nu_tilde
+       *    with a damped Newton method. f has a single positive root, larger than nu_t, and is increasing
+       *    and convex for nu_til > nu_t, so the iteration converges from any start >= nu_t.
+       *    Start from the value imposed at the previous iteration, not from the wall node: with wall
+       *    functions the wall value is free and tends to zero (f' = 0) or below. ---*/
+
+      const su2double nu_til_start = max(nodes->GetSolution(iPoint_Neighbor,0), Kin_Eddy_Visc);
+      su2double nu_til = nu_til_start;
       su2double nu_til_old = nu_til_start;
 
-      unsigned short counter = 0;
+      unsigned long counter = 0;
       su2double diff = 1.0;
-      su2double relax = config->GetwallModel_RelFac();
-      while (diff > tol) {
+      const su2double relax = config->GetwallModel_RelFac();
+      bool failed = false;
+
+      /*--- Convergence relative to nu_tilde (an absolute 1e-12 depends on the units of nu). ---*/
+
+      while (diff > tol * nu_til_old) {
         // note the error in Nichols and Nelson
-        su2double func = pow(nu_til_old,4) - (Eddy_Visc/Density_Normal)*(pow(nu_til_old,3) + pow(Kin_Visc_Normal,3)*cv1_3);
-        su2double func_prim = 4.0 * pow(nu_til_old,3) - 3.0*(Eddy_Visc/Density_Normal)*pow(nu_til_old,2);
+        const su2double func = pow(nu_til_old,4) - Kin_Eddy_Visc*(pow(nu_til_old,3) + pow(Kin_Visc_Normal,3)*cv1_3);
+        const su2double func_prim = 4.0 * pow(nu_til_old,3) - 3.0*Kin_Eddy_Visc*pow(nu_til_old,2);
 
         // damped Newton method
         nu_til = nu_til_old - relax*(func/func_prim);
@@ -995,15 +1004,17 @@ void CTurbSASolver::SetTurbVars_WF(CGeometry *geometry, CSolver **solver_contain
         diff = fabs(nu_til-nu_til_old);
         nu_til_old = nu_til;
 
-        // sometimes we get negative values when the solution has not converged yet, we just reset the nu_tilde in that case.
-        if (nu_til_old<tol) {
-          relax /= 2.0;
-          nu_til_old = nu_til_start/relax;
-        }
-
         counter++;
-        if (counter > max_iter) break;
+        if (!std::isfinite(SU2_TYPE::GetValue(nu_til)) || nu_til <= 0.0 || counter > max_iter) {
+          failed = true;
+          break;
+        }
       }
+
+      /*--- Fallback: keep the current nu_tilde at the first point (its transport-equation value)
+       *    rather than imposing a non-converged or non-finite one. ---*/
+
+      if (failed) continue;
 
       su2double nuTil[MAXNVAR] = {0.0};
       nuTil[0] = nu_til;
