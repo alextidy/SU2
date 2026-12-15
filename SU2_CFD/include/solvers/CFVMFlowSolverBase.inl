@@ -2614,13 +2614,18 @@ void CFVMFlowSolverBase<V, FlowRegime>::Friction_Forces(const CGeometry* geometr
       /*--- For wall functions, the wall stresses need to be scaled by the wallfunction stress Tau_Wall---*/
       if (wallfunctions && (YPlus[iMarker][iVertex] > minYPlus)){
         const su2double Tau_Wall = nodes->GetTau_Wall(iPoint);
-        const su2double scale = Tau_Wall / WallShearStress[iMarker][iVertex];
+        /*--- The wall-function stress takes the direction of the resolved one. Where the resolved tangential
+         *    stress is zero (stagnation / symmetric points) or Tau_Wall is not finite, there is no direction to
+         *    give it: count no friction there instead of dividing by zero (which made the force totals NaN). ---*/
+        const bool usable = std::isfinite(SU2_TYPE::GetValue(Tau_Wall)) &&
+                            (WallShearStress[iMarker][iVertex] > EPS * max(su2double(1.0), fabs(Tau_Wall)));
+        const su2double scale = usable ? Tau_Wall / WallShearStress[iMarker][iVertex] : su2double(0.0);
         for (unsigned short iDim = 0; iDim < nDim; iDim++) {
           TauTangent[iDim] *= scale;
           TauElem[iDim] *= scale;
         }
 
-        WallShearStress[iMarker][iVertex] = Tau_Wall;
+        WallShearStress[iMarker][iVertex] = usable ? Tau_Wall : su2double(0.0);
       }
 
       for (unsigned short iDim = 0; iDim < nDim; iDim++) {
